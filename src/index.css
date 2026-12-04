@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "Jost", sans-serif;
+    background-color: #f5efe4;
+    color: #2b2a28;
+  }
+
+  .font-serif {
+    font-family: "Cormorant Garamond", Georgia, serif;
+  }
+}
