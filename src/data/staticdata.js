@@ -20,6 +20,44 @@ export const IMG = {
   g2: photoUrl("1514933651103-005eec06c04b"),
 };
 
+export const FASILITAS = [
+  {
+    id_fasilitas: 1,
+    kunci: "pool",
+    nama: "Kolam Renang",
+    deskripsi: "Kolam renang terbuka dengan area bersantai yang nyaman untuk tamu.",
+    jam_operasional: "06.00 - 21.00 WIB",
+  },
+  {
+    id_fasilitas: 2,
+    kunci: "lounge",
+    nama: "Lounge & Bar",
+    deskripsi: "Area santai dengan racikan minuman segar, kopi, dan aneka tapas.",
+    jam_operasional: "10.00 - 23.00 WIB",
+  },
+  {
+    id_fasilitas: 3,
+    kunci: "resto",
+    nama: "Restaurant",
+    deskripsi: "Menyajikan hidangan pembuka, hidangan utama, dan hidangan penutup.",
+    jam_operasional: "07.00 - 22.00 WIB",
+  },
+  {
+    id_fasilitas: 4,
+    kunci: "gym",
+    nama: "Fitness Center",
+    deskripsi: "Ruang kebugaran dengan peralatan latihan kardio dan beban.",
+    jam_operasional: "06.00 - 21.00 WIB",
+  },
+  {
+    id_fasilitas: 5,
+    kunci: "spa",
+    nama: "Spa & Relaksasi",
+    deskripsi: "Perawatan tubuh dan relaksasi setelah perjalanan atau aktivitas.",
+    jam_operasional: "09.00 - 21.00 WIB",
+  },
+];
+
 export const ICON = {
   pool: "M2 18c2 0 2-1.5 5-1.5S9 18 12 18s2-1.5 5-1.5S19 18 22 18M2 13c2 0 2-1.5 5-1.5S9 13 12 13s2-1.5 5-1.5S19 13 22 13M8 10V4a2 2 0 014 0M15 10V4a2 2 0 014 0",
   lounge: "M4 4h16l-8 9zM12 13v7M8 20h8",

@@ -1,6 +1,59 @@
 import { useEffect, useState } from "react";
-import { getBadgeStyle, LBL } from "../utils/format";
+import { fetchBookings } from "../services/api";
+import { getBadgeStyle, LBL, nights, rp } from "../utils/format";
 import { ReservationDetailCard } from "./bayarpage";
+
+function normalizeApiBooking(item, db) {
+  if (!item) return null;
+
+  const firstRoom = Array.isArray(item.kamar_dipesan)
+    ? item.kamar_dipesan[0]
+    : null;
+  const matchedType = firstRoom?.nama_tipe
+    ? db.tipe_kamar.find(
+        (t) =>
+          String(t.nama_tipe).toLowerCase() ===
+          String(firstRoom.nama_tipe).toLowerCase()
+      )
+    : null;
+
+  const nightsCount = Math.max(
+    1,
+    nights(item.tanggal_checkin, item.tanggal_checkout)
+  );
+
+  const mappedStatus =
+    item.status_reservasi === "cancelled"
+      ? "dibatalkan"
+      : item.status_reservasi === "confirmed"
+        ? "dikonfirmasi"
+        : item.status_reservasi === "checked_out"
+          ? "check-out"
+          : item.status_reservasi || "menunggu_pembayaran";
+
+  return {
+    id_reservasi: item.id_reservasi,
+    kode_booking: item.kode_booking,
+    id_tamu: null,
+    _apiTamu: {
+      nama: item.nama_tamu || "-",
+      no_hp: item.no_hp_tamu || "-",
+      email: item.email_tamu || "-",
+    },
+    _apiTipeNama: firstRoom?.nama_tipe || matchedType?.nama_tipe || "-",
+    id_kamar: firstRoom?.id_kamar || null,
+    id_promo: null,
+    tgl_checkin: item.tanggal_checkin,
+    tgl_checkout: item.tanggal_checkout,
+    jumlah_tamu:
+      (Number(item.jumlah_dewasa) || 0) + (Number(item.jumlah_anak) || 0) || 1,
+    total_harga:
+      Number(item.total_bayar) ||
+      (matchedType ? Number(matchedType.harga_per_malam) * nightsCount : 0),
+    status: mappedStatus,
+    permintaan_khusus: item.catatan_khusus || "",
+  };
+}
 
 export default function PesananPage({
   db,
@@ -10,15 +63,53 @@ export default function PesananPage({
   onOpenWa,
 }) {
   const [query, setQuery] = useState(kode || "");
+  const [apiBooking, setApiBooking] = useState(null);
+  const [loadingBooking, setLoadingBooking] = useState(false);
 
   useEffect(() => {
     setQuery(kode || "");
   }, [kode]);
 
   const normalizedKode = (kode || "").trim().toUpperCase();
-  const r = normalizedKode
-    ? db.reservasi.find((x) => x.kode_booking === normalizedKode)
+  const localBooking = normalizedKode
+    ? db.reservasi.find(
+        (x) => String(x.kode_booking || "").toUpperCase() === normalizedKode
+      )
     : null;
+
+  useEffect(() => {
+    if (!normalizedKode || localBooking) {
+      setApiBooking(null);
+      setLoadingBooking(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingBooking(true);
+
+    fetchBookings()
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res?.data) ? res.data : [];
+        const found = list.find(
+          (item) =>
+            String(item.kode_booking || "").toUpperCase() === normalizedKode
+        );
+        setApiBooking(found ? normalizeApiBooking(found, db) : null);
+      })
+      .catch(() => {
+        if (active) setApiBooking(null);
+      })
+      .finally(() => {
+        if (active) setLoadingBooking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [normalizedKode, localBooking, db]);
+
+  const r = localBooking || apiBooking;
 
   const pay = r
     ? db.pembayaran
@@ -72,6 +163,8 @@ export default function PesananPage({
             <p className="text-[#6d675d]">
               Masukkan kode booking yang Anda terima setelah membuat reservasi.
             </p>
+          ) : loadingBooking ? (
+            <p className="text-[#6d675d]">Mencari data reservasi...</p>
           ) : !r ? (
             <p className="text-red-600 font-medium">
               Kode booking tidak ditemukan.
@@ -95,24 +188,28 @@ export default function PesananPage({
                   </>
                 ) : (
                   <span className="text-[#6d675d]">
-                    Belum ada pembayaran
+                    {r.status === "dikonfirmasi"
+                      ? `Menunggu pembayaran (${rp(r.total_harga)})`
+                      : "Belum ada pembayaran"}
                   </span>
                 )}
               </div>
 
               <div className="mt-5 flex gap-2 flex-wrap">
-                {!pay && r.status === "menunggu_pembayaran" && (
-                  <a
-                    className="inline-block bg-[#b08a3e] text-[#1b1a17] px-6 py-3 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a]"
-                    href={`#bayar/${r.kode_booking}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onNavigate("bayar", r.kode_booking);
-                    }}
-                  >
-                    Bayar sekarang
-                  </a>
-                )}
+                {!pay &&
+                  (r.status === "menunggu_pembayaran" ||
+                    r.status === "dikonfirmasi") && (
+                    <a
+                      className="inline-block bg-[#b08a3e] text-[#1b1a17] px-6 py-3 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a]"
+                      href={`#bayar/${r.kode_booking}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigate("bayar", r.kode_booking);
+                      }}
+                    >
+                      Bayar sekarang
+                    </a>
+                  )}
 
                 {(r.status === "menunggu_pembayaran" ||
                   r.status === "dikonfirmasi") && (

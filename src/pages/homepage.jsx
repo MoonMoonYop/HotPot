@@ -3,6 +3,7 @@ import { ICON, IMG } from "../data/staticdata";
 import { todayS } from "../utils/format";
 import ReviewCard from "../components/reviewcard";
 import RoomCard from "../components/roomcard";
+import { fetchRoomTypes } from "../services/api";
 
 export default function HomePage({
   db,
@@ -15,6 +16,26 @@ export default function HomePage({
   const [qin, setQin] = useState("");
   const [qout, setQout] = useState("");
   const [qg, setQg] = useState(2);
+  const [apiRoomTypes, setApiRoomTypes] = useState([]);
+
+useEffect(() => {
+  let active = true;
+  fetchRoomTypes()
+    .then((res) => {
+      if (active && Array.isArray(res.data) && res.data.length > 0) {
+        setApiRoomTypes(res.data);
+      }
+    })
+    .catch(() => {
+      // Tetap gunakan db.tipe_kamar lokal jika API belum siap/kosong
+    });
+
+  return () => {
+    active = false;
+  };
+}, []);
+
+const roomTypes = apiRoomTypes.length > 0 ? apiRoomTypes : db.tipe_kamar;
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -171,7 +192,7 @@ export default function HomePage({
         </h2>
         <div className="w-14 h-0.5 bg-[#b08a3e] my-4 mb-8" />
         <div className="grid gap-7 md:grid-cols-3" id="room-prev">
-          {db.tipe_kamar.map((t) => (
+          {roomTypes.map((t) => (
             <RoomCard
               key={t.id_tipe}
               roomType={t}

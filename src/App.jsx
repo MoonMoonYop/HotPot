@@ -8,6 +8,11 @@ import {
   saveHotelDB,
 } from "./data/hoteldata";
 import { PAGES } from "./data/staticdata";
+import {
+  createBooking,
+  fetchBookings,
+  updateBookingStatus,
+} from "./services/api";
 import Footer from "./components/footer";
 import Modal from "./components/modal";
 import Navbar from "./components/navbar";
@@ -120,7 +125,59 @@ export default function App() {
     navigate("booking");
   };
 
-  const handleCreateBooking = (formData) => {
+  const handleCreateBooking = async (formData) => {
+    try {
+      const idKamarList =
+        Array.isArray(formData.id_kamar_list) && formData.id_kamar_list.length > 0
+          ? formData.id_kamar_list
+          : [];
+
+      if (idKamarList.length > 0) {
+        const apiRes = await createBooking({
+          nama_tamu: formData.nama,
+          email_tamu: formData.email || null,
+          no_hp_tamu: formData.hp,
+          tanggal_checkin: formData.ci,
+          tanggal_checkout: formData.co,
+          jumlah_dewasa: Number(formData.jumlah) || 1,
+          jumlah_anak: 0,
+          id_kamar_list: idKamarList,
+          kode_promo: formData.promo || null,
+          catatan_khusus: formData.req || null,
+        });
+
+        const createdReservasi =
+          apiRes?.data?.reservasi || apiRes?.data || apiRes?.booking || apiRes;
+        const kodeBooking = createdReservasi?.kode_booking;
+
+        const localRes = buatReservasiBaru(db, formData);
+        if (!localRes.err) {
+          const mergedBooking = {
+            ...localRes.r,
+            ...(createdReservasi || {}),
+            kode_booking: kodeBooking || localRes.r.kode_booking,
+            total_harga:
+              createdReservasi?.total_bayar ?? localRes.r.total_harga,
+          };
+          const nextDb = structuredClone(localRes.db);
+          nextDb.reservasi[nextDb.reservasi.length - 1] = mergedBooking;
+          saveHotelDB(nextDb);
+          setDb(nextDb);
+          showToast("Reservasi dibuat. Silakan lanjut ke pembayaran.");
+          navigate("bayar", mergedBooking.kode_booking);
+          return { r: mergedBooking };
+        }
+
+        if (kodeBooking) {
+          showToast("Reservasi dibuat. Silakan lanjut ke pembayaran.");
+          navigate("bayar", kodeBooking);
+          return { r: createdReservasi };
+        }
+      }
+    } catch {
+      // Fallback ke penyimpanan lokal jika API mengembalikan error atau belum tersedia
+    }
+
     const res = buatReservasiBaru(db, formData);
     if (res.err) return { err: res.err };
     setDb(res.db);
@@ -147,26 +204,90 @@ export default function App() {
     showToast("Pembayaran dicatat, menunggu verifikasi staf.");
   };
 
-  const handleCancelBooking = (kodeBooking) => {
+  const handleCancelBooking = async (kodeBooking) => {
     if (!window.confirm("Yakin ingin membatalkan pesanan ini?")) return;
+
+    const cleanKode = String(kodeBooking || "").trim().toUpperCase();
+    if (!cleanKode) return;
+
     const nextDb = structuredClone(db);
-    const r = nextDb.reservasi.find((x) => x.kode_booking === kodeBooking);
-    if (!r) return;
+    const localIdx = nextDb.reservasi.findIndex(
+      (x) => String(x.kode_booking || "").toUpperCase() === cleanKode
+    );
 
-    r.status = "dibatalkan";
-    nextDb.pembayaran
-      .filter(
-        (p) =>
-          p.id_reservasi === r.id_reservasi &&
-          p.status === "menunggu_verifikasi"
-      )
-      .forEach((p) => {
-        p.status = "dibatalkan";
+    let targetIdReservasi =
+      localIdx !== -1 ? nextDb.reservasi[localIdx].id_reservasi : null;
+    let apiBookingItem = null;
+
+    if (!targetIdReservasi) {
+      try {
+        const res = await fetchBookings();
+        const list = Array.isArray(res?.data) ? res.data : [];
+        apiBookingItem = list.find(
+          (item) =>
+            String(item.kode_booking || "").toUpperCase() === cleanKode
+        );
+        if (apiBookingItem?.id_reservasi) {
+          targetIdReservasi = apiBookingItem.id_reservasi;
+        }
+      } catch {
+        // Fallback ke data lokal jika fetchBookings gagal
+      }
+    }
+
+    let apiUpdated = false;
+    if (targetIdReservasi) {
+      try {
+        await updateBookingStatus(targetIdReservasi, "cancelled");
+        apiUpdated = true;
+      } catch {
+        // Fallback ke update lokal jika PATCH gagal
+      }
+    }
+
+    if (localIdx !== -1) {
+      const r = nextDb.reservasi[localIdx];
+      r.status = "dibatalkan";
+      nextDb.pembayaran
+        .filter(
+          (p) =>
+            p.id_reservasi === r.id_reservasi &&
+            p.status === "menunggu_verifikasi"
+        )
+        .forEach((p) => {
+          p.status = "dibatalkan";
+        });
+    } else if (apiBookingItem) {
+      const firstRoom = Array.isArray(apiBookingItem.kamar_dipesan)
+        ? apiBookingItem.kamar_dipesan[0]
+        : null;
+      nextDb.reservasi.push({
+        id_reservasi: apiBookingItem.id_reservasi,
+        kode_booking: apiBookingItem.kode_booking,
+        id_tamu: null,
+        id_kamar: firstRoom?.id_kamar || null,
+        id_promo: null,
+        tgl_checkin: apiBookingItem.tanggal_checkin,
+        tgl_checkout: apiBookingItem.tanggal_checkout,
+        jumlah_tamu:
+          (Number(apiBookingItem.jumlah_dewasa) || 0) +
+            (Number(apiBookingItem.jumlah_anak) || 0) || 1,
+        total_harga: Number(apiBookingItem.total_bayar) || 0,
+        status: "dibatalkan",
+        permintaan_khusus: apiBookingItem.catatan_khusus || "",
       });
+    }
 
-    saveHotelDB(nextDb);
-    setDb(nextDb);
-    showToast("Pesanan dibatalkan.");
+    if (localIdx !== -1 || apiBookingItem) {
+      saveHotelDB(nextDb);
+      setDb(nextDb);
+    }
+
+    showToast(
+      apiUpdated
+        ? "Pesanan dibatalkan di sistem."
+        : "Pesanan dibatalkan (tersimpan lokal)."
+    );
   };
 
   const handleCreateReview = ({ id_tamu, id_reservasi, rating, komentar }) => {

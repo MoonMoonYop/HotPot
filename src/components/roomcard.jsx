@@ -1,7 +1,15 @@
 import { rp } from "../utils/format";
 
 export default function RoomCard({ roomType, full, onDetail, onPick }) {
-  const caption = `${roomType.kapasitas} tamu · ${roomType.jumlah_tempat_tidur} tempat tidur`;
+  const caption = `${roomType.kapasitas_dewasa || roomType.kapasitas || 2} tamu`;
+
+  // Pengaman agar tidak crash jika fasilitas bukan string / bernilai null
+  let fasilitasArray = [];
+  if (Array.isArray(roomType.fasilitas)) {
+    fasilitasArray = roomType.fasilitas;
+  } else if (typeof roomType.fasilitas === "string") {
+    fasilitasArray = roomType.fasilitas.split(",");
+  }
 
   return (
     <article className="bg-[#fffdf9] border border-[#e3d9c6] flex flex-col transition duration-300 hover:-translate-y-1.5 hover:shadow-xl rv">
@@ -10,7 +18,7 @@ export default function RoomCard({ roomType, full, onDetail, onPick }) {
         style={{ height: full ? 230 : 220 }}
       >
         <img
-          src={roomType.foto}
+          src={roomType.foto_url || roomType.foto}
           alt={caption}
           loading="lazy"
           className="absolute inset-0 w-full h-full object-cover transition duration-700 hover:scale-105"
@@ -28,8 +36,8 @@ export default function RoomCard({ roomType, full, onDetail, onPick }) {
 
         {full ? (
           <ul className="mt-3 space-y-1.5 list-disc pl-5 flex-1 text-[#6d675d]">
-            {roomType.fasilitas.map((item) => (
-              <li key={item}>{item}</li>
+            {fasilitasArray.map((item, index) => (
+              <li key={index}>{typeof item === 'string' ? item.trim() : item}</li>
             ))}
           </ul>
         ) : (

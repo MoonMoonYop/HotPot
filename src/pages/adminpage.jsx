@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ENV } from "../config/env";
 import { loadHotelDB, saveHotelDB } from "../data/hoteldata";
+import { fetchBookings, updateBookingStatus } from "../services/api";
 import { getBadgeStyle, LBL, nights, rp, todayS } from "../utils/format";
 
 const TABS = [
@@ -30,7 +31,19 @@ function hashPw(s) {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
 }
 
+function mapApiBookingStatus(apiStatus) {
+  const s = String(apiStatus || "").toLowerCase();
+  if (s === "confirmed") return "dikonfirmasi";
+  if (s === "checked_in" || s === "check-in") return "check-in";
+  if (s === "checked_out" || s === "check-out") return "check-out";
+  if (s === "cancelled" || s === "canceled") return "dibatalkan";
+  return "menunggu_pembayaran";
+}
+
 function getTipeKamar(db, r) {
+  if (r?._apiRoomTypeName) {
+    return { nama_tipe: r._apiRoomTypeName };
+  }
   const kamar = db.kamar.find((k) => k.id_kamar === r.id_kamar);
   if (!kamar) return null;
   return db.tipe_kamar.find((t) => t.id_tipe === kamar.id_tipe) || null;
@@ -39,7 +52,7 @@ function getTipeKamar(db, r) {
 function hitungTotal(db, r) {
   const t = getTipeKamar(db, r);
   const p = db.promo.find((x) => x.id_promo === r.id_promo);
-  const hargaKamar = t
+  const hargaKamar = t && t.harga_per_malam
     ? t.harga_per_malam * nights(r.tgl_checkin, r.tgl_checkout)
     : 0;
   const pot = p ? Math.round((hargaKamar * p.potongan) / 100) : 0;
@@ -60,10 +73,27 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
   const [tab, setTab] = useState("dashboard");
   const [mobileSideOpen, setMobileSideOpen] = useState(false);
   const [modalService, setModalService] = useState(null);
+  const [apiBookings, setApiBookings] = useState([]);
 
   useEffect(() => {
     setDb(loadHotelDB());
   }, [adminId]);
+
+  const syncBookingsFromApi = useCallback(async () => {
+    try {
+      const res = await fetchBookings();
+      const list = Array.isArray(res?.data) ? res.data : [];
+      setApiBookings(list);
+    } catch {
+      // Tetap gunakan data lokal jika API belum aktif atau gagal dihubungi
+    }
+  }, []);
+
+  useEffect(() => {
+    if (adminId) {
+      syncBookingsFromApi();
+    }
+  }, [adminId, tab, syncBookingsFromApi]);
 
   const me = db.admin.find((x) => x.id_admin === Number(adminId));
 
@@ -105,6 +135,136 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
     db.pembayaran
       .filter((p) => p.id_reservasi === r.id_reservasi && p.status === "lunas")
       .reduce((s, p) => s + p.jumlah, 0);
+
+  const combinedReservations = (() => {
+    const localMap = new Map(
+      db.reservasi.map((r) => [String(r.kode_booking || "").toUpperCase(), r])
+    );
+
+    const apiNormalized = apiBookings.map((item, idx) => {
+      const code = String(item.kode_booking || "").toUpperCase();
+      const existingLocal = localMap.get(code);
+      const firstRoom = Array.isArray(item.kamar_dipesan)
+        ? item.kamar_dipesan[0]
+        : null;
+
+      return {
+        id_reservasi:
+          item.id_reservasi ?? existingLocal?.id_reservasi ?? `api-${idx + 1}`,
+        _apiId: item.id_reservasi ?? null,
+        kode_booking: item.kode_booking,
+        id_tamu: existingLocal?.id_tamu ?? null,
+        id_kamar: firstRoom?.id_kamar ?? existingLocal?.id_kamar ?? null,
+        id_promo: existingLocal?.id_promo ?? null,
+        tgl_checkin: item.tanggal_checkin || existingLocal?.tgl_checkin || "",
+        tgl_checkout:
+          item.tanggal_checkout || existingLocal?.tgl_checkout || "",
+        jumlah_tamu:
+          existingLocal?.jumlah_tamu ??
+          ((Number(item.jumlah_dewasa) || 0) +
+            (Number(item.jumlah_anak) || 0) ||
+            1),
+        total_harga:
+          Number(item.total_bayar) || existingLocal?.total_harga || 0,
+        status: existingLocal?.status || mapApiBookingStatus(item.status_reservasi),
+        permintaan_khusus:
+          item.catatan_khusus ?? existingLocal?.permintaan_khusus ?? "",
+        _apiGuestName: item.nama_tamu || "",
+        _apiGuestPhone: item.no_hp_tamu || "",
+        _apiRoomNo: firstRoom?.no_kamar || "",
+        _apiRoomTypeName: firstRoom?.nama_tipe || "",
+      };
+    });
+
+    const apiCodes = new Set(
+      apiNormalized.map((r) => String(r.kode_booking || "").toUpperCase())
+    );
+    const localOnly = db.reservasi.filter(
+      (r) => !apiCodes.has(String(r.kode_booking || "").toUpperCase())
+    );
+
+    return [...localOnly, ...apiNormalized];
+  })();
+
+  const handleAdminReservationStatus = async (r, nextLocalStatus, backendStatus, toastText) => {
+    const matchedApi = apiBookings.find(
+      (item) =>
+        String(item.kode_booking || "").toUpperCase() ===
+        String(r.kode_booking || "").toUpperCase()
+    );
+    const apiTargetId = r._apiId ?? matchedApi?.id_reservasi ?? null;
+
+    if (apiTargetId) {
+      try {
+        await updateBookingStatus(apiTargetId, backendStatus);
+      } catch {
+        // Tetap lanjutkan pembaruan lokal jika API tidak dapat dihubungi
+      }
+    }
+
+    updateDBAndState((d) => {
+      const idx = d.reservasi.findIndex(
+        (x) =>
+          String(x.kode_booking || "").toUpperCase() ===
+          String(r.kode_booking || "").toUpperCase()
+      );
+
+      let targetRev;
+      if (idx !== -1) {
+        targetRev = d.reservasi[idx];
+      } else {
+        const newLocalId =
+          d.reservasi.reduce((m, x) => Math.max(m, Number(x.id_reservasi) || 0), 0) +
+          1;
+        targetRev = {
+          id_reservasi: newLocalId,
+          kode_booking: r.kode_booking,
+          id_tamu: r.id_tamu ?? null,
+          id_kamar: r.id_kamar ?? null,
+          id_promo: r.id_promo ?? null,
+          tgl_checkin: r.tgl_checkin,
+          tgl_checkout: r.tgl_checkout,
+          jumlah_tamu: r.jumlah_tamu || 1,
+          total_harga: r.total_harga || 0,
+          status: nextLocalStatus,
+          permintaan_khusus: r.permintaan_khusus || "",
+        };
+        d.reservasi.push(targetRev);
+      }
+
+      targetRev.status = nextLocalStatus;
+
+      if (nextLocalStatus === "check-in" && targetRev.id_kamar) {
+        const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
+        if (room) room.status = "terisi";
+      }
+
+      if (nextLocalStatus === "check-out" && targetRev.id_kamar) {
+        const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
+        if (room) room.status = "dibersihkan";
+      }
+
+      if (nextLocalStatus === "dibatalkan") {
+        d.pembayaran
+          .filter(
+            (p) =>
+              p.id_reservasi === targetRev.id_reservasi &&
+              p.status === "menunggu_verifikasi"
+          )
+          .forEach((p) => {
+            p.status = "dibatalkan";
+          });
+      }
+    });
+
+    if (apiTargetId) {
+      await syncBookingsFromApi();
+    }
+
+    if (toastText) {
+      showToast?.(toastText);
+    }
+  };
 
   if (!me) {
     return (
@@ -397,7 +557,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {db.reservasi
+                    {combinedReservations
                       .slice()
                       .reverse()
                       .map((r) => {
@@ -405,22 +565,29 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                         const kObj = km(r.id_kamar);
                         const tp = getTipeKamar(db, r);
                         const paid = dibayar(r);
+                        const guestName = tObj.nama || r._apiGuestName || "-";
+                        const guestPhone = tObj.no_hp || r._apiGuestPhone || "";
+                        const roomNo = kObj.no_kamar || r._apiRoomNo || "-";
 
                         return (
                           <tr
-                            key={r.id_reservasi}
+                            key={`${r.id_reservasi}-${r.kode_booking}`}
                             className="border-b border-[#e3d9c6]"
                           >
                             <td className="p-3">{r.kode_booking}</td>
                             <td className="p-3">
-                              {tObj.nama}
-                              <br />
-                              <span className="text-[#6d675d] text-xs">
-                                {tObj.no_hp}
-                              </span>
+                              {guestName}
+                              {guestPhone && (
+                                <>
+                                  <br />
+                                  <span className="text-[#6d675d] text-xs">
+                                    {guestPhone}
+                                  </span>
+                                </>
+                              )}
                             </td>
                             <td className="p-3">
-                              {kObj.no_kamar} · {tp?.nama_tipe}
+                              {roomNo} · {tp?.nama_tipe || "-"}
                             </td>
                             <td className="p-3">
                               {r.tgl_checkin} → {r.tgl_checkout}
@@ -442,12 +609,12 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      updateDBAndState((d) => {
-                                        d.reservasi.find(
-                                          (x) =>
-                                            x.id_reservasi === r.id_reservasi
-                                        ).status = "dikonfirmasi";
-                                      })
+                                      handleAdminReservationStatus(
+                                        r,
+                                        "dikonfirmasi",
+                                        "confirmed",
+                                        "Reservasi dikonfirmasi."
+                                      )
                                     }
                                     className="border border-[#b08a3e] px-2 py-1 text-xs bg-transparent hover:bg-[#b08a3e] hover:text-white cursor-pointer"
                                   >
@@ -458,15 +625,12 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      updateDBAndState((d) => {
-                                        d.reservasi.find(
-                                          (x) =>
-                                            x.id_reservasi === r.id_reservasi
-                                        ).status = "check-in";
-                                        d.kamar.find(
-                                          (x) => x.id_kamar === r.id_kamar
-                                        ).status = "terisi";
-                                      })
+                                      handleAdminReservationStatus(
+                                        r,
+                                        "check-in",
+                                        "checked_in",
+                                        "Tamu check-in."
+                                      )
                                     }
                                     className="border border-[#b08a3e] px-2 py-1 text-xs bg-transparent hover:bg-[#b08a3e] hover:text-white cursor-pointer"
                                   >
@@ -477,18 +641,14 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                   <>
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        updateDBAndState((d) => {
-                                          d.reservasi.find(
-                                            (x) =>
-                                              x.id_reservasi === r.id_reservasi
-                                          ).status = "check-out";
-                                          d.kamar.find(
-                                            (x) => x.id_kamar === r.id_kamar
-                                          ).status = "dibersihkan";
-                                        });
-                                        showToast?.("Check-out selesai.");
-                                      }}
+                                      onClick={() =>
+                                        handleAdminReservationStatus(
+                                          r,
+                                          "check-out",
+                                          "checked_out",
+                                          "Check-out selesai."
+                                        )
+                                      }
                                       className="border border-[#b08a3e] px-2 py-1 text-xs bg-transparent hover:bg-[#b08a3e] hover:text-white cursor-pointer"
                                     >
                                       Check-out
@@ -539,8 +699,9 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                               x.id_reservasi === r.id_reservasi
                                           );
                                           if (
+                                            rev &&
                                             rev.status ===
-                                            "menunggu_pembayaran"
+                                              "menunggu_pembayaran"
                                           ) {
                                             rev.status = "dikonfirmasi";
                                           }
@@ -564,24 +725,12 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                           "Batalkan reservasi ini?"
                                         )
                                       ) {
-                                        updateDBAndState((d) => {
-                                          const rev = d.reservasi.find(
-                                            (x) =>
-                                              x.id_reservasi === r.id_reservasi
-                                          );
-                                          rev.status = "dibatalkan";
-                                          d.pembayaran
-                                            .filter(
-                                              (p) =>
-                                                p.id_reservasi ===
-                                                  r.id_reservasi &&
-                                                p.status ===
-                                                  "menunggu_verifikasi"
-                                            )
-                                            .forEach((p) => {
-                                              p.status = "dibatalkan";
-                                            });
-                                        });
+                                        handleAdminReservationStatus(
+                                          r,
+                                          "dibatalkan",
+                                          "cancelled",
+                                          "Reservasi dibatalkan."
+                                        );
                                       }
                                     }}
                                     className="border border-red-600 text-red-600 px-2 py-1 text-xs bg-transparent hover:bg-red-600 hover:text-white cursor-pointer"

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ENV } from "../config/env";
 import { getTipeKamarByReservasi } from "../data/hoteldata";
+import { fetchBookings } from "../services/api";
 import { getBadgeStyle, LBL, nights, rp } from "../utils/format";
 
 const METHODS = [
@@ -10,9 +11,58 @@ const METHODS = [
   "Bayar di Hotel (saat check-in)",
 ];
 
+function normalizeApiBooking(item, db) {
+  if (!item) return null;
+
+  const firstRoom = Array.isArray(item.kamar_dipesan)
+    ? item.kamar_dipesan[0]
+    : null;
+  const matchedType = firstRoom?.nama_tipe
+    ? db.tipe_kamar.find(
+        (t) =>
+          String(t.nama_tipe).toLowerCase() ===
+          String(firstRoom.nama_tipe).toLowerCase()
+      )
+    : null;
+
+  const nightsCount = Math.max(
+    1,
+    nights(item.tanggal_checkin, item.tanggal_checkout)
+  );
+
+  return {
+    id_reservasi: item.id_reservasi,
+    kode_booking: item.kode_booking,
+    id_tamu: null,
+    _apiTamu: {
+      nama: item.nama_tamu || "-",
+      no_hp: item.no_hp_tamu || "-",
+      email: item.email_tamu || "-",
+    },
+    _apiTipeNama: firstRoom?.nama_tipe || matchedType?.nama_tipe || "-",
+    id_kamar: firstRoom?.id_kamar || null,
+    id_promo: null,
+    tgl_checkin: item.tanggal_checkin,
+    tgl_checkout: item.tanggal_checkout,
+    jumlah_tamu:
+      (Number(item.jumlah_dewasa) || 0) + (Number(item.jumlah_anak) || 0) || 1,
+    total_harga:
+      Number(item.total_bayar) ||
+      (matchedType ? Number(matchedType.harga_per_malam) * nightsCount : 0),
+    status:
+      item.status_reservasi === "cancelled"
+        ? "dibatalkan"
+        : item.status_reservasi || "menunggu_pembayaran",
+    permintaan_khusus: item.catatan_khusus || "",
+  };
+}
+
 function ReservationDetailCard({ r, db }) {
-  const tamu = db.tamu.find((x) => x.id_tamu === r.id_tamu);
-  const tipe = getTipeKamarByReservasi(db, r);
+  const tamu =
+    r._apiTamu || db.tamu.find((x) => x.id_tamu === r.id_tamu) || null;
+  const tipe =
+    getTipeKamarByReservasi(db, r) ||
+    (r._apiTipeNama ? { nama_tipe: r._apiTipeNama } : null);
   const promo = db.promo.find((x) => x.id_promo === r.id_promo);
   const lay = db.pemakaian_layanan.filter(
     (x) => x.id_reservasi === r.id_reservasi
@@ -103,10 +153,47 @@ export default function BayarPage({
   onOpenWa,
 }) {
   const [metode, setMetode] = useState(METHODS[0]);
+  const [apiBooking, setApiBooking] = useState(null);
+  const [loadingBooking, setLoadingBooking] = useState(false);
 
-  const r = db.reservasi.find(
-    (x) => x.kode_booking === (kode || "").toUpperCase()
+  const cleanKode = (kode || "").trim().toUpperCase();
+  const localBooking = db.reservasi.find(
+    (x) => String(x.kode_booking || "").toUpperCase() === cleanKode
   );
+
+  useEffect(() => {
+    if (!cleanKode || localBooking) {
+      setApiBooking(null);
+      setLoadingBooking(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingBooking(true);
+
+    fetchBookings()
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res?.data) ? res.data : [];
+        const found = list.find(
+          (item) =>
+            String(item.kode_booking || "").toUpperCase() === cleanKode
+        );
+        setApiBooking(found ? normalizeApiBooking(found, db) : null);
+      })
+      .catch(() => {
+        if (active) setApiBooking(null);
+      })
+      .finally(() => {
+        if (active) setLoadingBooking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [cleanKode, localBooking, db]);
+
+  const r = localBooking || apiBooking;
 
   if (!r) {
     return (
@@ -117,20 +204,24 @@ export default function BayarPage({
           </h1>
           <div className="w-14 h-0.5 bg-[#b08a3e] my-4 mb-8" />
           <div id="bayar-box">
-            <p className="text-[#6d675d]">
-              Reservasi tidak ditemukan.{" "}
-              <a
-                className="text-[#b08a3e] font-medium hover:underline"
-                href="#pesanan"
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate("pesanan");
-                }}
-              >
-                Cek pesanan
-              </a>{" "}
-              dengan kode booking Anda.
-            </p>
+            {loadingBooking ? (
+              <p className="text-[#6d675d]">Memuat data reservasi...</p>
+            ) : (
+              <p className="text-[#6d675d]">
+                Reservasi tidak ditemukan.{" "}
+                <a
+                  className="text-[#b08a3e] font-medium hover:underline"
+                  href="#pesanan"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate("pesanan");
+                  }}
+                >
+                  Cek pesanan
+                </a>{" "}
+                dengan kode booking Anda.
+              </p>
+            )}
           </div>
         </div>
       </section>

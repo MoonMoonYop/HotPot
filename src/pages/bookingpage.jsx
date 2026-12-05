@@ -3,6 +3,7 @@ import { ENV } from "../config/env";
 import { freeRooms, promoValid } from "../data/hoteldata";
 import { nights, rp, todayS } from "../utils/format";
 import RoomCard from "../components/roomcard";
+import { fetchAvailableRooms, fetchRoomTypes } from "../services/api";
 
 export default function BookingPage({
   db,
@@ -28,6 +29,11 @@ export default function BookingPage({
   const [promo, setPromo] = useState("");
   const [req, setReq] = useState("");
   const [err, setErr] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const [apiRoomTypes, setApiRoomTypes] = useState([]);
+  const [apiAvailableRooms, setApiAvailableRooms] = useState(null);
+  const [checkingRooms, setCheckingRooms] = useState(false);
 
   useEffect(() => {
     if (initialDates.ci) setCi(initialDates.ci);
@@ -41,15 +47,62 @@ export default function BookingPage({
     }
   }, [selectedRoomTypeId]);
 
-  const activeRoomType = db.tipe_kamar.find(
+  useEffect(() => {
+    let active = true;
+    fetchRoomTypes()
+      .then((res) => {
+        if (active && Array.isArray(res.data) && res.data.length > 0) {
+          setApiRoomTypes(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ci || !co || co <= ci) {
+      setApiAvailableRooms(null);
+      return;
+    }
+
+    let active = true;
+    setCheckingRooms(true);
+
+    fetchAvailableRooms(ci, co)
+      .then((res) => {
+        if (!active) return;
+        setApiAvailableRooms(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (active) setApiAvailableRooms(null);
+      })
+      .finally(() => {
+        if (active) setCheckingRooms(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [ci, co]);
+
+  const roomTypes = apiRoomTypes.length > 0 ? apiRoomTypes : db.tipe_kamar;
+  const activeRoomType = roomTypes.find(
     (x) => x.id_tipe === Number(idTipe)
   );
   const hasValidDates = Boolean(ci && co && co > ci);
   const nightCount = hasValidDates ? nights(ci, co) : 0;
+
   const freeCount =
     activeRoomType && hasValidDates
-      ? freeRooms(db, activeRoomType.id_tipe, ci, co).length
+      ? apiAvailableRooms && apiAvailableRooms.length > 0
+        ? apiAvailableRooms.filter(
+            (r) => Number(r.id_tipe) === Number(activeRoomType.id_tipe)
+          ).length
+        : freeRooms(db, activeRoomType.id_tipe, ci, co).length
       : 0;
+
   const cleanPromo = promo.trim();
   const validPromo = cleanPromo ? promoValid(db, cleanPromo) : null;
   const subtotal = activeRoomType
@@ -65,7 +118,7 @@ export default function BookingPage({
     formRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const cleanHp = hp.replace(/[\s-]/g, "");
 
@@ -99,32 +152,37 @@ export default function BookingPage({
     }
 
     setErr("");
-    const result = onCreateBooking({
-      nama: nama.trim(),
-      hp: cleanHp,
-      email: email.trim(),
-      alamat: alamat.trim(),
-      ident: ident.trim(),
-      id_tipe: Number(idTipe),
-      ci,
-      co,
-      jumlah: Number(jumlah),
-      req: req.trim(),
-      promo: cleanPromo,
-    });
+    setSubmitting(true);
+    try {
+      const result = await onCreateBooking({
+        nama: nama.trim(),
+        hp: cleanHp,
+        email: email.trim(),
+        alamat: alamat.trim(),
+        ident: ident.trim(),
+        id_tipe: Number(idTipe),
+        ci,
+        co,
+        jumlah: Number(jumlah),
+        req: req.trim(),
+        promo: cleanPromo,
+      });
 
-    if (result?.err) {
-      return setErr(result.err);
+      if (result?.err) {
+        return setErr(result.err);
+      }
+
+      setNama("");
+      setHp("");
+      setEmail("");
+      setIdent("");
+      setAlamat("");
+      setPromo("");
+      setReq("");
+      setJumlah(2);
+    } finally {
+      setSubmitting(false);
     }
-
-    setNama("");
-    setHp("");
-    setEmail("");
-    setIdent("");
-    setAlamat("");
-    setPromo("");
-    setReq("");
-    setJumlah(2);
   };
 
   return (
@@ -142,7 +200,7 @@ export default function BookingPage({
         </p>
 
         <div className="grid gap-7 lg:grid-cols-3" id="rooms">
-          {db.tipe_kamar.map((t) => (
+          {roomTypes.map((t) => (
             <RoomCard
               key={t.id_tipe}
               roomType={t}
@@ -207,7 +265,7 @@ export default function BookingPage({
                 }}
                 className="w-full bg-[#f5efe4] border border-[#e3d9c6] p-3 focus:outline-none focus:border-[#b08a3e]"
               >
-                {db.tipe_kamar.map((t) => (
+                {roomTypes.map((t) => (
                   <option key={t.id_tipe} value={t.id_tipe}>
                     {t.nama_tipe} – {rp(t.harga_per_malam)}
                   </option>
@@ -334,10 +392,13 @@ export default function BookingPage({
             )}
 
             <button
-              className="bg-[#b08a3e] text-[#1b1a17] py-3.5 px-6 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a] md:col-span-2 shadow-sm"
+              disabled={submitting}
+              className="bg-[#b08a3e] text-[#1b1a17] py-3.5 px-6 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a] md:col-span-2 shadow-sm disabled:opacity-60"
               type="submit"
             >
-              Buat reservasi &amp; lanjut ke pembayaran
+              {submitting
+                ? "Memproses reservasi..."
+                : "Buat reservasi & lanjut ke pembayaran"}
             </button>
           </form>
 
@@ -371,11 +432,19 @@ export default function BookingPage({
                     </p>
                     <p
                       className="mt-2 text-sm font-medium"
-                      style={{ color: freeCount ? "#15803d" : "#dc2626" }}
+                      style={{
+                        color: checkingRooms
+                          ? "#6d675d"
+                          : freeCount
+                            ? "#15803d"
+                            : "#dc2626",
+                      }}
                     >
-                      {freeCount
-                        ? `Tersedia ${freeCount} kamar`
-                        : "Kamar penuh pada tanggal ini"}
+                      {checkingRooms
+                        ? "Mengecek ketersediaan kamar..."
+                        : freeCount
+                          ? `Tersedia ${freeCount} kamar`
+                          : "Kamar penuh pada tanggal ini"}
                     </p>
                   </>
                 )}

@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import ReviewCard from "../components/reviewcard";
+import { fetchBookings } from "../services/api";
+
+function isCheckedOutStatus(status) {
+  const s = String(status || "").toLowerCase();
+  return s === "check-out" || s === "checked_out";
+}
 
 export default function UlasanPage({ db, kode, onCreateReview }) {
   const [bookingCode, setBookingCode] = useState(kode || "");
   const [rating, setRating] = useState(5);
   const [komentar, setKomentar] = useState("");
   const [err, setErr] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (kode) setBookingCode(kode);
@@ -16,35 +23,79 @@ export default function UlasanPage({ db, kode, onCreateReview }) {
     .slice()
     .reverse();
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const cleanCode = bookingCode.trim().toUpperCase();
     const cleanComment = komentar.trim();
-    const r = db.reservasi.find((x) => x.kode_booking === cleanCode);
 
-    if (!r) {
-      return setErr("Kode booking tidak ditemukan.");
-    }
-    if (r.status !== "check-out") {
-      return setErr("Ulasan hanya dapat ditulis setelah Anda check-out.");
-    }
-    if (db.ulasan.some((u) => u.id_reservasi === r.id_reservasi)) {
-      return setErr("Anda sudah menulis ulasan untuk pesanan ini.");
+    if (!cleanCode) {
+      return setErr("Masukkan kode booking terlebih dahulu.");
     }
     if (cleanComment.length < 5) {
       return setErr("Tulis komentar minimal beberapa kata.");
     }
 
     setErr("");
-    onCreateReview({
-      id_tamu: r.id_tamu,
-      id_reservasi: r.id_reservasi,
-      rating: Number(rating),
-      komentar: cleanComment,
-    });
-    setBookingCode("");
-    setKomentar("");
-    setRating(5);
+    setSubmitting(true);
+
+    try {
+      let r = db.reservasi.find(
+        (x) => String(x.kode_booking || "").toUpperCase() === cleanCode
+      );
+
+      if (!r || !isCheckedOutStatus(r.status)) {
+        try {
+          const res = await fetchBookings();
+          const list = Array.isArray(res?.data) ? res.data : [];
+          const apiItem = list.find(
+            (item) =>
+              String(item.kode_booking || "").toUpperCase() === cleanCode
+          );
+
+          if (apiItem) {
+            const mappedStatus = isCheckedOutStatus(apiItem.status_reservasi)
+              ? "check-out"
+              : apiItem.status_reservasi;
+
+            r = {
+              ...(r || {}),
+              id_reservasi: apiItem.id_reservasi ?? r?.id_reservasi ?? null,
+              kode_booking: apiItem.kode_booking,
+              id_tamu: r?.id_tamu ?? null,
+              status: mappedStatus,
+            };
+          }
+        } catch {
+          // Lanjut pakai data lokal jika API tidak dapat dihubungi
+        }
+      }
+
+      if (!r) {
+        return setErr("Kode booking tidak ditemukan.");
+      }
+      if (!isCheckedOutStatus(r.status)) {
+        return setErr("Ulasan hanya dapat ditulis setelah Anda check-out.");
+      }
+      if (
+        r.id_reservasi != null &&
+        db.ulasan.some((u) => u.id_reservasi === r.id_reservasi)
+      ) {
+        return setErr("Anda sudah menulis ulasan untuk pesanan ini.");
+      }
+
+      onCreateReview({
+        id_tamu: r.id_tamu ?? null,
+        id_reservasi: r.id_reservasi ?? null,
+        rating: Number(rating),
+        komentar: cleanComment,
+      });
+
+      setBookingCode("");
+      setKomentar("");
+      setRating(5);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -122,10 +173,11 @@ export default function UlasanPage({ db, kode, onCreateReview }) {
             )}
 
             <button
-              className="bg-[#b08a3e] text-[#1b1a17] py-3.5 px-6 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a]"
+              className="bg-[#b08a3e] text-[#1b1a17] py-3.5 px-6 font-medium border border-[#b08a3e] cursor-pointer transition hover:bg-[#d6b36a] disabled:opacity-60"
               type="submit"
+              disabled={submitting}
             >
-              Kirim ulasan
+              {submitting ? "Memeriksa..." : "Kirim ulasan"}
             </button>
           </form>
 
