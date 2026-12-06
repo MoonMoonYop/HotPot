@@ -156,5 +156,6 @@ export const PAGES = [
   ["booking", "Booking / Check-in / Kamar"],
   ["pesanan", "Cek Pesanan"],
   ["ulasan", "Ulasan"],
+  ["lokasi", "Lokasi & Kontak"],
   ["faq", "FAQ & Bantuan"],
 ];
