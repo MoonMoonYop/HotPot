@@ -313,6 +313,10 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
           >
             Masuk
           </button>
+          <p className="text-xs text-[#6d675d]">
+            Demo: <b>admin</b> / admin123 (akses penuh) · <b>resepsionis</b> /
+            resep123
+          </p>
           <a
             href="#home"
             onClick={(e) => {
