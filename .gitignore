@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Environment variables (berisi kunci Supabase, jangan di-commit)
+.env
+.env.local
