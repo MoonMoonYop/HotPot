@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { ENV } from "../config/env";
 import { loadHotelDB, saveHotelDB } from "../data/hoteldata";
-import { fetchBookings, updateBookingStatus } from "../services/api";
+import {
+  createPayment,
+  fetchAllRooms,
+  fetchBookings,
+  fetchPayments,
+  fetchReviews,
+  fetchRoomTypes,
+  updateBookingStatus,
+  updatePaymentStatus,
+  updateReviewVisibility,
+  updateRoomStatus,
+  updateRoomType,
+} from "../services/api";
 import { getBadgeStyle, LBL, nights, rp, todayS } from "../utils/format";
 
 const TABS = [
@@ -40,21 +52,32 @@ function mapApiBookingStatus(apiStatus) {
   return "menunggu_pembayaran";
 }
 
-function getTipeKamar(db, r) {
+function mapApiPaymentStatus(apiStatus) {
+  const s = String(apiStatus || "").toLowerCase();
+  if (["paid", "lunas", "success", "verified"].includes(s)) return "lunas";
+  if (["rejected", "ditolak", "failed"].includes(s)) return "ditolak";
+  if (["cancelled", "dibatalkan"].includes(s)) return "dibatalkan";
+  return "menunggu_verifikasi";
+}
+
+function getTipeKamar(db, r, roomTypesList = []) {
   if (r?._apiRoomTypeName) {
     return { nama_tipe: r._apiRoomTypeName };
   }
-  const kamar = db.kamar.find((k) => k.id_kamar === r.id_kamar);
+  const sourceRooms = db.kamar || [];
+  const sourceTypes = roomTypesList.length > 0 ? roomTypesList : db.tipe_kamar || [];
+  const kamar = sourceRooms.find((k) => k.id_kamar === r.id_kamar);
   if (!kamar) return null;
-  return db.tipe_kamar.find((t) => t.id_tipe === kamar.id_tipe) || null;
+  return sourceTypes.find((t) => t.id_tipe === kamar.id_tipe) || null;
 }
 
 function hitungTotal(db, r) {
   const t = getTipeKamar(db, r);
   const p = db.promo.find((x) => x.id_promo === r.id_promo);
-  const hargaKamar = t && t.harga_per_malam
-    ? t.harga_per_malam * nights(r.tgl_checkin, r.tgl_checkout)
-    : 0;
+  const hargaKamar =
+    t && t.harga_per_malam
+      ? t.harga_per_malam * nights(r.tgl_checkin, r.tgl_checkout)
+      : 0;
   const pot = p ? Math.round((hargaKamar * p.potongan) / 100) : 0;
   const lay = db.pemakaian_layanan
     .filter((x) => x.id_reservasi === r.id_reservasi)
@@ -73,27 +96,69 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
   const [tab, setTab] = useState("dashboard");
   const [mobileSideOpen, setMobileSideOpen] = useState(false);
   const [modalService, setModalService] = useState(null);
+
   const [apiBookings, setApiBookings] = useState([]);
+  const [apiRooms, setApiRooms] = useState([]);
+  const [apiRoomTypes, setApiRoomTypes] = useState([]);
+  const [apiPayments, setApiPayments] = useState([]);
+  const [apiReviews, setApiReviews] = useState([]);
+  const [syncError, setSyncError] = useState("");
 
   useEffect(() => {
     setDb(loadHotelDB());
   }, [adminId]);
 
-  const syncBookingsFromApi = useCallback(async () => {
-    try {
-      const res = await fetchBookings();
-      const list = Array.isArray(res?.data) ? res.data : [];
-      setApiBookings(list);
-    } catch {
-      // Tetap gunakan data lokal jika API belum aktif atau gagal dihubungi
+  const syncAllFromSupabase = useCallback(async () => {
+    setSyncError("");
+    const errors = [];
+
+    const [resBookings, resRooms, resTypes, resPayments, resReviews] =
+      await Promise.allSettled([
+        fetchBookings(),
+        fetchAllRooms(),
+        fetchRoomTypes(),
+        fetchPayments(),
+        fetchReviews(),
+      ]);
+
+    if (resBookings.status === "fulfilled") {
+      setApiBookings(Array.isArray(resBookings.value?.data) ? resBookings.value.data : []);
+    } else {
+      errors.push(`Reservasi: ${resBookings.reason?.message}`);
+    }
+
+    if (resRooms.status === "fulfilled") {
+      setApiRooms(Array.isArray(resRooms.value?.data) ? resRooms.value.data : []);
+    } else {
+      errors.push(`Kamar: ${resRooms.reason?.message}`);
+    }
+
+    if (resTypes.status === "fulfilled") {
+      setApiRoomTypes(Array.isArray(resTypes.value?.data) ? resTypes.value.data : []);
+    } else {
+      errors.push(`Tipe Kamar: ${resTypes.reason?.message}`);
+    }
+
+    if (resPayments.status === "fulfilled") {
+      setApiPayments(Array.isArray(resPayments.value?.data) ? resPayments.value.data : []);
+    } else {
+      errors.push(`Pembayaran: ${resPayments.reason?.message}`);
+    }
+
+    if (resReviews.status === "fulfilled") {
+      setApiReviews(Array.isArray(resReviews.value?.data) ? resReviews.value.data : []);
+    }
+
+    if (errors.length > 0) {
+      setSyncError(errors.join(" | "));
     }
   }, []);
 
   useEffect(() => {
     if (adminId) {
-      syncBookingsFromApi();
+      syncAllFromSupabase();
     }
-  }, [adminId, tab, syncBookingsFromApi]);
+  }, [adminId, tab, syncAllFromSupabase]);
 
   const me = db.admin.find((x) => x.id_admin === Number(adminId));
 
@@ -130,12 +195,64 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
   };
 
   const tm = (id) => db.tamu.find((x) => x.id_tamu === id) || {};
-  const km = (id) => db.kamar.find((x) => x.id_kamar === id) || {};
+  const km = (id) =>
+    apiRooms.find((x) => x.id_kamar === id) ||
+    db.kamar.find((x) => x.id_kamar === id) ||
+    {};
+
+  // Gabungkan tipe kamar dari Supabase + lokal
+  const effectiveRoomTypes =
+    apiRoomTypes.length > 0
+      ? apiRoomTypes.map((t) => ({
+          ...t,
+          fasilitas: Array.isArray(t.fasilitas)
+            ? t.fasilitas
+            : typeof t.fasilitas === "string"
+            ? t.fasilitas.split("\n").map((s) => s.trim()).filter(Boolean)
+            : [],
+        }))
+      : db.tipe_kamar;
+
+  // Gabungkan kamar dari Supabase + lokal
+  const effectiveRooms =
+    apiRooms.length > 0
+      ? apiRooms.map((k) => ({
+          ...k,
+          no_kamar: k.nomor_kamar || k.no_kamar || "-",
+          status: k.status_kamar || k.status || "tersedia",
+        }))
+      : db.kamar;
+
+  // Gabungkan pembayaran dari Supabase + lokal
+  const effectivePayments =
+    apiPayments.length > 0
+      ? apiPayments.map((p) => ({
+          id_pembayaran: p.id_pembayaran,
+          id_reservasi: p.id_reservasi,
+          kode_booking: p.reservasi?.kode_booking || "",
+          nama_tamu: p.reservasi?.nama_tamu || "",
+          metode: p.metode_pembayaran || p.metode || "-",
+          jumlah: Number(p.jumlah_bayar ?? p.jumlah) || 0,
+          tgl_bayar: (p.tanggal_bayar || p.created_at || todayS()).slice(0, 10),
+          status: mapApiPaymentStatus(p.status_pembayaran || p.status),
+          _isSupabase: true,
+        }))
+      : db.pembayaran;
+
   const dibayar = (r) =>
-    db.pembayaran
-      .filter((p) => p.id_reservasi === r.id_reservasi && p.status === "lunas")
+    effectivePayments
+      .filter(
+        (p) =>
+          (p.id_reservasi === r.id_reservasi ||
+            (p.kode_booking &&
+              r.kode_booking &&
+              String(p.kode_booking).toUpperCase() ===
+                String(r.kode_booking).toUpperCase())) &&
+          p.status === "lunas"
+      )
       .reduce((s, p) => s + p.jumlah, 0);
 
+  // Gabungkan reservasi dari Supabase + lokal
   const combinedReservations = (() => {
     const localMap = new Map(
       db.reservasi.map((r) => [String(r.kode_booking || "").toUpperCase(), r])
@@ -144,9 +261,11 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
     const apiNormalized = apiBookings.map((item, idx) => {
       const code = String(item.kode_booking || "").toUpperCase();
       const existingLocal = localMap.get(code);
-      const firstRoom = Array.isArray(item.kamar_dipesan)
-        ? item.kamar_dipesan[0]
+      const firstDetail = Array.isArray(item.detail_reservasi_kamar)
+        ? item.detail_reservasi_kamar[0]
         : null;
+      const nestedRoom = firstDetail?.kamar || null;
+      const nestedRoomType = nestedRoom?.tipe_kamar || null;
 
       return {
         id_reservasi:
@@ -154,25 +273,27 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
         _apiId: item.id_reservasi ?? null,
         kode_booking: item.kode_booking,
         id_tamu: existingLocal?.id_tamu ?? null,
-        id_kamar: firstRoom?.id_kamar ?? existingLocal?.id_kamar ?? null,
+        id_kamar:
+          firstDetail?.id_kamar ??
+          nestedRoom?.id_kamar ??
+          existingLocal?.id_kamar ??
+          null,
         id_promo: existingLocal?.id_promo ?? null,
         tgl_checkin: item.tanggal_checkin || existingLocal?.tgl_checkin || "",
         tgl_checkout:
           item.tanggal_checkout || existingLocal?.tgl_checkout || "",
         jumlah_tamu:
-          existingLocal?.jumlah_tamu ??
-          ((Number(item.jumlah_dewasa) || 0) +
-            (Number(item.jumlah_anak) || 0) ||
-            1),
+          Number(item.jumlah_tamu) || existingLocal?.jumlah_tamu || 1,
         total_harga:
           Number(item.total_bayar) || existingLocal?.total_harga || 0,
-        status: existingLocal?.status || mapApiBookingStatus(item.status_reservasi),
+        status: mapApiBookingStatus(item.status_reservasi),
         permintaan_khusus:
-          item.catatan_khusus ?? existingLocal?.permintaan_khusus ?? "",
+          item.catatan ?? existingLocal?.permintaan_khusus ?? "",
         _apiGuestName: item.nama_tamu || "",
+        _apiGuestEmail: item.email_tamu || "",
         _apiGuestPhone: item.no_hp_tamu || "",
-        _apiRoomNo: firstRoom?.no_kamar || "",
-        _apiRoomTypeName: firstRoom?.nama_tipe || "",
+        _apiRoomNo: nestedRoom?.nomor_kamar || nestedRoom?.no_kamar || "",
+        _apiRoomTypeName: nestedRoomType?.nama_tipe || "",
       };
     });
 
@@ -186,7 +307,36 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
     return [...localOnly, ...apiNormalized];
   })();
 
-  const handleAdminReservationStatus = async (r, nextLocalStatus, backendStatus, toastText) => {
+  // Gabungkan data tamu dari Supabase reservasi + lokal
+  const effectiveGuests = (() => {
+    if (apiBookings.length === 0) return db.tamu;
+    const map = new Map();
+    apiBookings.forEach((b, i) => {
+      const key = (b.email_tamu || b.no_hp_tamu || b.nama_tamu || `guest-${i}`).toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id_tamu: `supa-${i + 1}`,
+          nama: b.nama_tamu || "-",
+          no_hp: b.no_hp_tamu || "-",
+          email: b.email_tamu || "-",
+          alamat: "–",
+          no_identitas: "–",
+          riwayat: [],
+        });
+      }
+      map.get(key).riwayat.push(`${b.kode_booking} (${b.tanggal_checkin})`);
+    });
+    return Array.from(map.values());
+  })();
+
+  const effectiveReviews = apiReviews.length > 0 ? apiReviews : db.ulasan;
+
+  const handleAdminReservationStatus = async (
+    r,
+    nextLocalStatus,
+    backendStatus,
+    toastText
+  ) => {
     const matchedApi = apiBookings.find(
       (item) =>
         String(item.kode_booking || "").toUpperCase() ===
@@ -197,8 +347,14 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
     if (apiTargetId) {
       try {
         await updateBookingStatus(apiTargetId, backendStatus);
-      } catch {
-        // Tetap lanjutkan pembaruan lokal jika API tidak dapat dihubungi
+        if (nextLocalStatus === "check-in" && r.id_kamar) {
+          await updateRoomStatus(r.id_kamar, "terisi").catch(() => {});
+        }
+        if (nextLocalStatus === "check-out" && r.id_kamar) {
+          await updateRoomStatus(r.id_kamar, "dibersihkan").catch(() => {});
+        }
+      } catch (err) {
+        showToast?.(`Gagal update ke Supabase: ${err.message}`);
       }
     }
 
@@ -209,57 +365,35 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
           String(r.kode_booking || "").toUpperCase()
       );
 
-      let targetRev;
       if (idx !== -1) {
-        targetRev = d.reservasi[idx];
-      } else {
-        const newLocalId =
-          d.reservasi.reduce((m, x) => Math.max(m, Number(x.id_reservasi) || 0), 0) +
-          1;
-        targetRev = {
-          id_reservasi: newLocalId,
-          kode_booking: r.kode_booking,
-          id_tamu: r.id_tamu ?? null,
-          id_kamar: r.id_kamar ?? null,
-          id_promo: r.id_promo ?? null,
-          tgl_checkin: r.tgl_checkin,
-          tgl_checkout: r.tgl_checkout,
-          jumlah_tamu: r.jumlah_tamu || 1,
-          total_harga: r.total_harga || 0,
-          status: nextLocalStatus,
-          permintaan_khusus: r.permintaan_khusus || "",
-        };
-        d.reservasi.push(targetRev);
-      }
+        const targetRev = d.reservasi[idx];
+        targetRev.status = nextLocalStatus;
 
-      targetRev.status = nextLocalStatus;
+        if (nextLocalStatus === "check-in" && targetRev.id_kamar) {
+          const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
+          if (room) room.status = "terisi";
+        }
 
-      if (nextLocalStatus === "check-in" && targetRev.id_kamar) {
-        const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
-        if (room) room.status = "terisi";
-      }
+        if (nextLocalStatus === "check-out" && targetRev.id_kamar) {
+          const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
+          if (room) room.status = "dibersihkan";
+        }
 
-      if (nextLocalStatus === "check-out" && targetRev.id_kamar) {
-        const room = d.kamar.find((k) => k.id_kamar === targetRev.id_kamar);
-        if (room) room.status = "dibersihkan";
-      }
-
-      if (nextLocalStatus === "dibatalkan") {
-        d.pembayaran
-          .filter(
-            (p) =>
-              p.id_reservasi === targetRev.id_reservasi &&
-              p.status === "menunggu_verifikasi"
-          )
-          .forEach((p) => {
-            p.status = "dibatalkan";
-          });
+        if (nextLocalStatus === "dibatalkan") {
+          d.pembayaran
+            .filter(
+              (p) =>
+                p.id_reservasi === targetRev.id_reservasi &&
+                p.status === "menunggu_verifikasi"
+            )
+            .forEach((p) => {
+              p.status = "dibatalkan";
+            });
+        }
       }
     });
 
-    if (apiTargetId) {
-      await syncBookingsFromApi();
-    }
+    await syncAllFromSupabase();
 
     if (toastText) {
       showToast?.(toastText);
@@ -348,6 +482,13 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
           </span>
         </p>
         <div className="flex items-center gap-3 text-sm">
+          <button
+            type="button"
+            onClick={syncAllFromSupabase}
+            className="text-[#d6b36a] hover:underline text-xs cursor-pointer"
+          >
+            ↻ Sinkron Supabase
+          </button>
           <span className="text-stone-300 hidden sm:inline">
             {me.nama} ({me.role})
           </span>
@@ -398,13 +539,13 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
           <a
             onClick={() => {
               if (
-                window.confirm("Kembalikan semua data ke data demo awal?")
+                window.confirm("Kembalikan semua data lokal ke data demo awal?")
               ) {
                 localStorage.removeItem(ENV.storageKey);
                 const fresh = loadHotelDB();
                 setDb(fresh);
                 onDbChange?.(fresh);
-                showToast?.("Data direset.");
+                showToast?.("Data lokal direset.");
               }
             }}
             className="block px-6 py-3 cursor-pointer border-l-4 border-transparent hover:bg-[#f5efe4] hover:border-red-500 text-red-600 font-medium"
@@ -414,30 +555,36 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
         </aside>
 
         <main className="flex-1 min-w-0 p-6 md:p-8">
+          {syncError && (
+            <div className="mb-4 p-3 bg-red-50 border border-red-300 text-red-700 text-xs">
+              Peringatan sinkronisasi Supabase: {syncError}
+            </div>
+          )}
+
           {activeTab === "dashboard" &&
             (() => {
               const t = todayS();
-              const masuk = db.reservasi.filter(
+              const masuk = combinedReservations.filter(
                 (r) =>
                   r.tgl_checkin === t &&
                   ["dikonfirmasi", "check-in"].includes(r.status)
               );
-              const keluar = db.reservasi.filter(
+              const keluar = combinedReservations.filter(
                 (r) => r.tgl_checkout === t && r.status === "check-in"
               );
-              const terisi = db.kamar.filter(
+              const terisi = effectiveRooms.filter(
                 (k) => k.status === "terisi"
               ).length;
-              const bersih = db.kamar.filter(
+              const bersih = effectiveRooms.filter(
                 (k) => k.status === "dibersihkan"
               ).length;
-              const ready = db.kamar.filter(
+              const ready = effectiveRooms.filter(
                 (k) => k.status === "tersedia"
               ).length;
-              const omzet = db.pembayaran
+              const omzet = effectivePayments
                 .filter((p) => p.status === "lunas")
                 .reduce((s, p) => s + p.jumlah, 0);
-              const bulan = db.pembayaran
+              const bulan = effectivePayments
                 .filter(
                   (p) =>
                     p.status === "lunas" &&
@@ -448,9 +595,13 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
               const renderList = (arr) =>
                 arr.length ? (
                   arr.map((r) => (
-                    <li key={r.id_reservasi}>
-                      {r.kode_booking} · {tm(r.id_tamu).nama} · kamar{" "}
-                      {km(r.id_kamar).no_kamar}
+                    <li key={`${r.id_reservasi}-${r.kode_booking}`}>
+                      {r.kode_booking} ·{" "}
+                      {tm(r.id_tamu).nama || r._apiGuestName || "-"} · kamar{" "}
+                      {km(r.id_kamar).nomor_kamar ||
+                        km(r.id_kamar).no_kamar ||
+                        r._apiRoomNo ||
+                        "-"}
                     </li>
                   ))
                 ) : (
@@ -487,7 +638,8 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                         {terisi} / {ready}
                       </p>
                       <p className="text-xs text-[#6d675d] mt-1">
-                        {bersih} sedang dibersihkan · total {db.kamar.length}
+                        {bersih} sedang dibersihkan · total{" "}
+                        {effectiveRooms.length}
                       </p>
                     </div>
                     <div className="bg-[#fffdf9] border border-[#e3d9c6] p-5 shadow-sm">
@@ -559,11 +711,12 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                       .map((r) => {
                         const tObj = tm(r.id_tamu);
                         const kObj = km(r.id_kamar);
-                        const tp = getTipeKamar(db, r);
+                        const tp = getTipeKamar(db, r, effectiveRoomTypes);
                         const paid = dibayar(r);
                         const guestName = tObj.nama || r._apiGuestName || "-";
                         const guestPhone = tObj.no_hp || r._apiGuestPhone || "";
-                        const roomNo = kObj.no_kamar || r._apiRoomNo || "-";
+                        const roomNo =
+                          kObj.nomor_kamar || kObj.no_kamar || r._apiRoomNo || "-";
 
                         return (
                           <tr
@@ -674,9 +827,37 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                   paid < r.total_harga && (
                                     <button
                                       type="button"
-                                      onClick={() => {
+                                      onClick={async () => {
+                                        const sisa = r.total_harga - paid;
+                                        if (r._apiId) {
+                                          try {
+                                            await createPayment({
+                                              id_reservasi: r._apiId,
+                                              metode_pembayaran: "tunai",
+                                              jumlah_bayar: sisa,
+                                              status_pembayaran: "paid",
+                                            });
+                                            if (
+                                              r.status ===
+                                              "menunggu_pembayaran"
+                                            ) {
+                                              await updateBookingStatus(
+                                                r._apiId,
+                                                "confirmed"
+                                              );
+                                            }
+                                            await syncAllFromSupabase();
+                                            showToast?.("Pembayaran dicatat.");
+                                            return;
+                                          } catch (err) {
+                                            showToast?.(
+                                              `Gagal mencatat pembayaran: ${err.message}`
+                                            );
+                                            return;
+                                          }
+                                        }
+
                                         updateDBAndState((d) => {
-                                          const sisa = r.total_harga - paid;
                                           d.pembayaran.push({
                                             id_pembayaran:
                                               d.pembayaran.reduce(
@@ -769,27 +950,44 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {db.kamar.map((k) => {
-                      const tp = db.tipe_kamar.find(
-                        (t) => t.id_tipe === k.id_tipe
-                      );
+                    {effectiveRooms.map((k) => {
+                      const tp =
+                        k.tipe_kamar ||
+                        effectiveRoomTypes.find(
+                          (t) => t.id_tipe === k.id_tipe
+                        );
                       return (
                         <tr
                           key={k.id_kamar}
                           className="border-b border-[#e3d9c6]"
                         >
                           <td className="p-3">{k.no_kamar}</td>
-                          <td className="p-3">{tp?.nama_tipe}</td>
+                          <td className="p-3">{tp?.nama_tipe || "-"}</td>
                           <td className="p-3">{k.status}</td>
                           <td className="p-3">
                             <select
                               value={k.status}
-                              onChange={(e) => {
+                              onChange={async (e) => {
                                 const val = e.target.value;
+                                if (apiRooms.length > 0) {
+                                  try {
+                                    await updateRoomStatus(k.id_kamar, val);
+                                    await syncAllFromSupabase();
+                                    showToast?.("Status kamar diubah.");
+                                    return;
+                                  } catch (err) {
+                                    showToast?.(
+                                      `Gagal ubah status kamar: ${err.message}`
+                                    );
+                                    return;
+                                  }
+                                }
+
                                 updateDBAndState((d) => {
-                                  d.kamar.find(
+                                  const found = d.kamar.find(
                                     (x) => x.id_kamar === k.id_kamar
-                                  ).status = val;
+                                  );
+                                  if (found) found.status = val;
                                 });
                                 showToast?.("Status kamar diubah.");
                               }}
@@ -823,10 +1021,10 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                 tamu.
               </p>
               <div className="grid gap-5 lg:grid-cols-2">
-                {db.tipe_kamar.map((t) => (
+                {effectiveRoomTypes.map((t) => (
                   <form
                     key={t.id_tipe}
-                    onSubmit={(e) => {
+                    onSubmit={async (e) => {
                       e.preventDefault();
                       const form = e.currentTarget;
                       const harga = Number(form.harga.value);
@@ -844,16 +1042,39 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                         return;
                       }
 
+                      if (apiRoomTypes.length > 0) {
+                        try {
+                          await updateRoomType(t.id_tipe, {
+                            harga_per_malam: harga,
+                            kapasitas: kap,
+                            jumlah_tempat_tidur: bed,
+                            foto_url: foto,
+                            deskripsi: desk,
+                            fasilitas: fas,
+                          });
+                          await syncAllFromSupabase();
+                          showToast?.("Tipe kamar disimpan ke Supabase.");
+                          return;
+                        } catch (err) {
+                          showToast?.(
+                            `Gagal menyimpan ke Supabase: ${err.message}`
+                          );
+                          return;
+                        }
+                      }
+
                       updateDBAndState((d) => {
                         const target = d.tipe_kamar.find(
                           (x) => x.id_tipe === t.id_tipe
                         );
-                        target.harga_per_malam = harga;
-                        target.kapasitas = kap;
-                        target.jumlah_tempat_tidur = bed;
-                        target.foto = foto;
-                        target.deskripsi = desk;
-                        target.fasilitas = fas;
+                        if (target) {
+                          target.harga_per_malam = harga;
+                          target.kapasitas = kap;
+                          target.jumlah_tempat_tidur = bed;
+                          target.foto = foto;
+                          target.deskripsi = desk;
+                          target.fasilitas = fas;
+                        }
                       });
                       showToast?.("Tipe kamar disimpan.");
                     }}
@@ -890,7 +1111,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                         <input
                           name="bed"
                           type="number"
-                          defaultValue={t.jumlah_tempat_tidur}
+                          defaultValue={t.jumlah_tempat_tidur || 1}
                           className="bg-[#f5efe4] border border-[#e3d9c6] p-2 w-full text-sm"
                         />
                       </div>
@@ -899,7 +1120,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                       <label className="text-xs block mb-1">URL foto</label>
                       <input
                         name="foto"
-                        defaultValue={t.foto}
+                        defaultValue={t.foto_url || t.foto || ""}
                         className="bg-[#f5efe4] border border-[#e3d9c6] p-2 w-full text-sm"
                       />
                     </div>
@@ -908,7 +1129,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                       <textarea
                         name="desk"
                         rows="2"
-                        defaultValue={t.deskripsi}
+                        defaultValue={t.deskripsi || ""}
                         className="bg-[#f5efe4] border border-[#e3d9c6] p-2 w-full text-sm"
                       />
                     </div>
@@ -919,7 +1140,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                       <textarea
                         name="fas"
                         rows="4"
-                        defaultValue={t.fasilitas.join("\n")}
+                        defaultValue={(t.fasilitas || []).join("\n")}
                         className="bg-[#f5efe4] border border-[#e3d9c6] p-2 w-full text-sm"
                       />
                     </div>
@@ -961,10 +1182,12 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {db.tamu.map((t) => {
-                      const rs = db.reservasi.filter(
-                        (r) => r.id_tamu === t.id_tamu
-                      );
+                    {effectiveGuests.map((t) => {
+                      const rs =
+                        t.riwayat ||
+                        db.reservasi
+                          .filter((r) => r.id_tamu === t.id_tamu)
+                          .map((r) => `${r.kode_booking} (${r.tgl_checkin})`);
                       return (
                         <tr
                           key={t.id_tamu}
@@ -981,14 +1204,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                           <td className="p-3">{t.alamat || "–"}</td>
                           <td className="p-3">{t.no_identitas || "–"}</td>
                           <td className="p-3">
-                            {rs.length
-                              ? rs
-                                  .map(
-                                    (r) =>
-                                      `${r.kode_booking} (${r.tgl_checkin})`
-                                  )
-                                  .join(", ")
-                              : "–"}
+                            {rs.length ? rs.join(", ") : "–"}
                           </td>
                         </tr>
                       );
@@ -1027,13 +1243,16 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {db.pembayaran
+                    {effectivePayments
                       .slice()
                       .reverse()
                       .map((p) => {
                         const r =
-                          db.reservasi.find(
-                            (x) => x.id_reservasi === p.id_reservasi
+                          combinedReservations.find(
+                            (x) =>
+                              x.id_reservasi === p.id_reservasi ||
+                              (p.kode_booking &&
+                                x.kode_booking === p.kode_booking)
                           ) || {};
                         const tObj = tm(r.id_tamu);
                         return (
@@ -1041,8 +1260,15 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                             key={p.id_pembayaran}
                             className="border-b border-[#e3d9c6]"
                           >
-                            <td className="p-3">{r.kode_booking || "-"}</td>
-                            <td className="p-3">{tObj.nama || "-"}</td>
+                            <td className="p-3">
+                              {p.kode_booking || r.kode_booking || "-"}
+                            </td>
+                            <td className="p-3">
+                              {p.nama_tamu ||
+                                tObj.nama ||
+                                r._apiGuestName ||
+                                "-"}
+                            </td>
                             <td className="p-3">{p.metode}</td>
                             <td className="p-3">{rp(p.jumlah)}</td>
                             <td className="p-3">{p.tgl_bayar}</td>
@@ -1060,7 +1286,32 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                 <div className="flex gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() =>
+                                    onClick={async () => {
+                                      if (p._isSupabase) {
+                                        try {
+                                          await updatePaymentStatus(
+                                            p.id_pembayaran,
+                                            "paid"
+                                          );
+                                          if (p.id_reservasi) {
+                                            await updateBookingStatus(
+                                              p.id_reservasi,
+                                              "confirmed"
+                                            ).catch(() => {});
+                                          }
+                                          await syncAllFromSupabase();
+                                          showToast?.(
+                                            "Pembayaran diverifikasi."
+                                          );
+                                          return;
+                                        } catch (err) {
+                                          showToast?.(
+                                            `Gagal verifikasi: ${err.message}`
+                                          );
+                                          return;
+                                        }
+                                      }
+
                                       updateDBAndState((d) => {
                                         const pay = d.pembayaran.find(
                                           (x) =>
@@ -1077,22 +1328,39 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                                         ) {
                                           rev.status = "dikonfirmasi";
                                         }
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className="border border-[#b08a3e] px-2 py-1 text-xs bg-transparent hover:bg-[#b08a3e] hover:text-white cursor-pointer"
                                   >
                                     Verifikasi
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() =>
+                                    onClick={async () => {
+                                      if (p._isSupabase) {
+                                        try {
+                                          await updatePaymentStatus(
+                                            p.id_pembayaran,
+                                            "rejected"
+                                          );
+                                          await syncAllFromSupabase();
+                                          showToast?.("Pembayaran ditolak.");
+                                          return;
+                                        } catch (err) {
+                                          showToast?.(
+                                            `Gagal menolak pembayaran: ${err.message}`
+                                          );
+                                          return;
+                                        }
+                                      }
+
                                       updateDBAndState((d) => {
                                         d.pembayaran.find(
                                           (x) =>
                                             x.id_pembayaran === p.id_pembayaran
                                         ).status = "ditolak";
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className="border border-red-600 text-red-600 px-2 py-1 text-xs bg-transparent hover:bg-red-600 hover:text-white cursor-pointer"
                                   >
                                     Tolak
@@ -1136,7 +1404,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {db.ulasan
+                    {effectiveReviews
                       .slice()
                       .reverse()
                       .map((u) => (
@@ -1144,26 +1412,49 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                           key={u.id_ulasan}
                           className="border-b border-[#e3d9c6]"
                         >
-                          <td className="p-3">{tm(u.id_tamu).nama}</td>
+                          <td className="p-3">
+                            {u.nama_tamu || tm(u.id_tamu).nama || "-"}
+                          </td>
                           <td className="p-3 text-[#b08a3e]">
-                            {"★".repeat(u.rating)}
+                            {"★".repeat(u.rating || 5)}
                           </td>
                           <td className="p-3">{u.komentar}</td>
-                          <td className="p-3">{u.tgl_ulasan}</td>
+                          <td className="p-3">
+                            {(u.tanggal_ulasan || u.tgl_ulasan || "-").slice(
+                              0,
+                              10
+                            )}
+                          </td>
                           <td className="p-3">
                             {u.tampil ? "Ya" : "Disembunyikan"}
                           </td>
                           <td className="p-3">
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={async () => {
+                                if (apiReviews.length > 0) {
+                                  try {
+                                    await updateReviewVisibility(
+                                      u.id_ulasan,
+                                      !u.tampil
+                                    );
+                                    await syncAllFromSupabase();
+                                    return;
+                                  } catch (err) {
+                                    showToast?.(
+                                      `Gagal ubah ulasan: ${err.message}`
+                                    );
+                                    return;
+                                  }
+                                }
+
                                 updateDBAndState((d) => {
                                   const target = d.ulasan.find(
                                     (x) => x.id_ulasan === u.id_ulasan
                                   );
-                                  target.tampil = !target.tampil;
-                                })
-                              }
+                                  if (target) target.tampil = !target.tampil;
+                                });
+                              }}
                               className="border border-[#b08a3e] px-2 py-1 text-xs bg-transparent hover:bg-[#b08a3e] hover:text-white cursor-pointer"
                             >
                               {u.tampil ? "Sembunyikan" : "Tampilkan"}
@@ -1231,6 +1522,7 @@ export default function AdminPage({ onNavigate, showToast, onDbChange }) {
                       const l = d.layanan_tambahan.find(
                         (x) => x.id_layanan === modalService.layananId
                       );
+                      if (!r || !l) return;
                       const qty = modalService.jumlah;
                       d.pemakaian_layanan.push({
                         id_pemakaian:
