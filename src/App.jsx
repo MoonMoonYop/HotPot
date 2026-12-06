@@ -21,6 +21,7 @@ import AdminPage from "./pages/adminpage";
 import BayarPage from "./pages/bayarpage";
 import BookingPage from "./pages/bookingpage";
 import FasilitasPage from "./pages/fasilitaspage";
+import FAQPage from "./pages/faqpage";
 import HomePage from "./pages/homepage";
 import PesananPage from "./pages/pesananpage";
 import RestoPage from "./pages/restopage";
@@ -395,6 +396,7 @@ export default function App() {
             onCreateReview={handleCreateReview}
           />
         )}
+        {page === "faq" && <FAQPage />}
       </main>
 
       <Footer />
