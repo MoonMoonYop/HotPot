@@ -23,6 +23,7 @@ import BookingPage from "./pages/bookingpage";
 import FasilitasPage from "./pages/fasilitaspage";
 import FAQPage from "./pages/faqpage";
 import HomePage from "./pages/homepage";
+import LokasiPage from "./pages/lokasipage"; // <-- BARU
 import PesananPage from "./pages/pesananpage";
 import RestoPage from "./pages/restopage";
 import UlasanPage from "./pages/ulasanpage";
@@ -396,6 +397,7 @@ export default function App() {
             onCreateReview={handleCreateReview}
           />
         )}
+        {page === "lokasi" && <LokasiPage />} {/* <-- BARU */}
         {page === "faq" && <FAQPage />}
       </main>
 
