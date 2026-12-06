@@ -1,6 +1,6 @@
 import { supabase } from "../supabaseClient";
 
-// --- ROOMS ---
+// --- ROOM TYPES ---
 export async function fetchRoomTypes() {
   const { data, error } = await supabase
     .from("tipe_kamar")
@@ -12,6 +12,50 @@ export async function fetchRoomTypes() {
   }
 
   return { ok: true, data: data || [] };
+}
+
+export async function updateRoomType(idTipe, payload) {
+  const { data, error } = await supabase
+    .from("tipe_kamar")
+    .update(payload)
+    .eq("id_tipe", idTipe)
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || "Gagal memperbarui tipe kamar");
+  }
+
+  return { ok: true, data };
+}
+
+// --- ROOMS ---
+export async function fetchAllRooms() {
+  const { data, error } = await supabase
+    .from("kamar")
+    .select("*, tipe_kamar(*)")
+    .order("id_kamar", { ascending: true });
+
+  if (error) {
+    throw new Error(error.message || "Gagal memuat daftar kamar");
+  }
+
+  return { ok: true, data: data || [] };
+}
+
+export async function updateRoomStatus(idKamar, statusKamar) {
+  const { data, error } = await supabase
+    .from("kamar")
+    .update({ status_kamar: statusKamar })
+    .eq("id_kamar", idKamar)
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || "Gagal memperbarui status kamar");
+  }
+
+  return { ok: true, data };
 }
 
 export async function fetchAvailableRooms(checkin, checkout) {
@@ -163,6 +207,78 @@ export async function updateBookingStatus(idReservasi, status_reservasi, petugas
 
   if (error) {
     throw new Error(error.message || "Gagal memperbarui status reservasi");
+  }
+
+  return { ok: true, data };
+}
+
+// --- PAYMENTS ---
+export async function fetchPayments() {
+  const { data, error } = await supabase
+    .from("pembayaran")
+    .select("*, reservasi(kode_booking, nama_tamu, email_tamu, no_hp_tamu)")
+    .order("id_pembayaran", { ascending: false });
+
+  if (error) {
+    throw new Error(error.message || "Gagal memuat data pembayaran");
+  }
+
+  return { ok: true, data: data || [] };
+}
+
+export async function createPayment(paymentPayload) {
+  const { data, error } = await supabase
+    .from("pembayaran")
+    .insert([paymentPayload])
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || "Gagal mencatat pembayaran");
+  }
+
+  return { ok: true, data };
+}
+
+export async function updatePaymentStatus(idPembayaran, statusPembayaran) {
+  const { data, error } = await supabase
+    .from("pembayaran")
+    .update({ status_pembayaran: statusPembayaran })
+    .eq("id_pembayaran", idPembayaran)
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || "Gagal memperbarui status pembayaran");
+  }
+
+  return { ok: true, data };
+}
+
+// --- REVIEWS ---
+export async function fetchReviews() {
+  const { data, error } = await supabase
+    .from("ulasan")
+    .select("*")
+    .order("id_ulasan", { ascending: false });
+
+  if (error) {
+    throw new Error(error.message || "Gagal memuat data ulasan");
+  }
+
+  return { ok: true, data: data || [] };
+}
+
+export async function updateReviewVisibility(idUlasan, tampil) {
+  const { data, error } = await supabase
+    .from("ulasan")
+    .update({ tampil })
+    .eq("id_ulasan", idUlasan)
+    .select()
+    .single();
+
+  if (error) {
+    throw new Error(error.message || "Gagal mengubah visibilitas ulasan");
   }
 
   return { ok: true, data };
